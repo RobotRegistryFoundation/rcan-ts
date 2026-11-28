@@ -312,9 +312,11 @@ export function makeFederationSync(
  *    bypass trust, LoA, JWT, or consent checks.
  *  - If the message originates from `localRegistry` it is not cross-registry.
  *  - Source registry must be in `trustCache`.
- *  - If `registry_jwt` is present, its Ed25519 signature, `iss`, and `exp`
- *    MUST verify against `trustCache` before trusting its LoA claim.
- *  - Cross-registry commands require LoA ≥ 2 (OPERATOR) and a `consent_id`
+ *  - A signed `registry_jwt` is REQUIRED for foreign-registry commands; its
+ *    Ed25519 signature, `iss`, and `exp` MUST verify against `trustCache`
+ *    before trusting its LoA claim.
+ *  - Cross-registry commands require LoA ≥ 2 (OPERATOR or higher hierarchical
+ *    role, excluding non-hierarchical CONTRIBUTOR) and a `consent_id`
  *    (or `consent_ref`).
  */
 export async function validateCrossRegistryCommand(
@@ -345,27 +347,30 @@ export async function validateCrossRegistryCommand(
     };
   }
 
-  // Verify registry JWT cryptographically if present before extracting LoA
-  let loa: LevelOfAssurance = Role.GUEST;
+  // Foreign-registry commands MUST carry a cryptographically verified registry_jwt;
+  // never fall back to self-asserted msg.loa.
   const registryJwt = msg.params?.['registry_jwt'] as string | undefined;
-  if (registryJwt) {
-    try {
-      await trustCache.verifyRegistryJwt(registryJwt, sourceRegistry);
-    } catch (err) {
-      return {
-        valid:  false,
-        reason: err instanceof Error ? err.message : String(err),
-      };
-    }
-    loa = extractLoaFromJwt(registryJwt);
-  } else if (typeof msg.loa === 'number') {
-    loa = msg.loa as LevelOfAssurance;
-  }
-
-  if (loa < Role.OPERATOR) {
+  if (!registryJwt) {
     return {
       valid:  false,
-      reason: `LOA_INSUFFICIENT: cross-registry commands require LoA>=2 (OPERATOR), got role=${loa}`,
+      reason: `REGISTRY_JWT_MISSING: cross-registry command from ${sourceRegistry} requires a signed registry_jwt`,
+    };
+  }
+
+  try {
+    await trustCache.verifyRegistryJwt(registryJwt, sourceRegistry);
+  } catch (err) {
+    return {
+      valid:  false,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+  const loa: LevelOfAssurance = extractLoaFromJwt(registryJwt);
+
+  if (loa < Role.OPERATOR || loa === Role.CONTRIBUTOR) {
+    return {
+      valid:  false,
+      reason: `LOA_INSUFFICIENT: cross-registry commands require LoA>=2 (OPERATOR or higher, excluding CONTRIBUTOR), got role=${loa}`,
     };
   }
 

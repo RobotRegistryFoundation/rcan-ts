@@ -267,11 +267,15 @@ describe('validateCrossRegistryCommand', () => {
     expect(result.reason).toContain('REGISTRY_UNKNOWN');
   });
 
-  test('known registry with LoA=1 is blocked', async () => {
+  test('known registry with signed LoA=1 JWT is blocked', async () => {
     const cache = new TrustAnchorCache();
-    cache.set(makeIdentity(REMOTE));
-    const msg = makeMsg({ msg_type: 1, source_registry: REMOTE, consent_id: 'c-1' });
-    // No JWT = defaults to ANONYMOUS (LoA 1)
+    const { privateKey, publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const jwt = await signEd25519Jwt(
+      { iss: REMOTE, loa: 1, exp: Math.floor(Date.now() / 1000) + 3600 },
+      privateKey,
+    );
+    const msg = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt, consent_id: 'c-1' });
     const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
     expect(result.valid).toBe(false);
     expect(result.reason).toContain('LOA_INSUFFICIENT');
@@ -301,23 +305,50 @@ describe('validateCrossRegistryCommand', () => {
     expect(result.reason).toContain('REGISTRY_JWT_SIG_INVALID');
   });
 
-  test('known registry with msg.loa=2 and consent_id is accepted; missing consent_id rejected', async () => {
+  test('known registry with valid signed JWT requires consent_id', async () => {
     const cache = new TrustAnchorCache();
-    cache.set(makeIdentity(REMOTE));
-    const missingConsent = RCANMessage.fromJSON({
-      ...makeMsg({ msg_type: 1, source_registry: REMOTE }).toJSON(),
-      loa: Role.OPERATOR,
-    } as Record<string, unknown>);
+    const { privateKey, publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const jwt = await signEd25519Jwt(
+      { iss: REMOTE, loa: Role.OPERATOR, exp: Math.floor(Date.now() / 1000) + 3600 },
+      privateKey,
+    );
+
+    const missingConsent = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt });
     const resMissing = await validateCrossRegistryCommand(missingConsent, LOCAL, cache);
     expect(resMissing.valid).toBe(false);
     expect(resMissing.reason).toContain('CONSENT_MISSING');
 
-    const withConsent = RCANMessage.fromJSON({
+    const withConsent = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt, consent_id: 'c-1' });
+    const resOk = await validateCrossRegistryCommand(withConsent, LOCAL, cache);
+    expect(resOk.valid).toBe(true);
+  });
+
+  test('foreign-registry command without registry_jwt fails closed even with self-asserted msg.loa', async () => {
+    const cache = new TrustAnchorCache();
+    const { publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const msg = RCANMessage.fromJSON({
       ...makeMsg({ msg_type: 1, source_registry: REMOTE, consent_id: 'c-1' }).toJSON(),
       loa: Role.OPERATOR,
     } as Record<string, unknown>);
-    const resOk = await validateCrossRegistryCommand(withConsent, LOCAL, cache);
-    expect(resOk.valid).toBe(true);
+    const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
+    expect(result.valid).toBe(false);
+    expect(result.reason).toContain('REGISTRY_JWT_MISSING');
+  });
+
+  test('foreign-registry command with non-hierarchical CONTRIBUTOR role (JWT level 2.5) is rejected', async () => {
+    const cache = new TrustAnchorCache();
+    const { privateKey, publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const jwt = await signEd25519Jwt(
+      { iss: REMOTE, rcan_role: 2.5, exp: Math.floor(Date.now() / 1000) + 3600 },
+      privateKey,
+    );
+    const msg = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt, consent_id: 'c-1' });
+    const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
+    expect(result.valid).toBe(false);
+    expect(result.reason).toContain('LOA_INSUFFICIENT');
   });
 
   test('message without source_registry treated as local', async () => {
