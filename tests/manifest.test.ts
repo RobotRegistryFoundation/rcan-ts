@@ -36,7 +36,7 @@ describe("fromManifest", () => {
     expect(info.signingAlg).toBe("pqc-hybrid-v1");
     expect(info.robotName).toBe("bob");
     expect(info.rcanVersion).toBe("3.0");
-    expect(info.publicResolver).toBe("https://rcan.dev/r/RRN-000000000003");
+    expect(info.publicResolver).toBe("https://robotregistryfoundation.org/r/RRN-000000000003");
   });
 
   test("unregistered robot returns null for rrn/rcan_uri/publicResolver", () => {

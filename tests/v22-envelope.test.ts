@@ -19,12 +19,14 @@ import { RCANMessageData } from '../src/message.js';
 // validateV22DelegationChain
 // ---------------------------------------------------------------------------
 
-function makeHop(n: number): V22DelegationHop {
+function makeHop(n: number, overrides: Partial<V22DelegationHop> = {}): V22DelegationHop {
   return {
     robot_rrn: `rcan://rrf.rcan.dev/test/bot/v1/unit-${String(n).padStart(3, '0')}`,
     scope: 'operator',
     issued_at: '2026-01-01T00:00:00Z',
-    expires_at: '2026-12-31T23:59:59Z',
+    expires_at: '2099-12-31T23:59:59Z',
+    sig: `sig-hop-${n}`,
+    ...overrides,
   };
 }
 
@@ -51,6 +53,24 @@ describe('validateV22DelegationChain', () => {
   it('accepts an empty chain', () => {
     expect(() => validateV22DelegationChain([])).not.toThrow();
   });
+
+  it('rejects unsigned hop by default (fail closed)', () => {
+    const unsigned = makeHop(0, { sig: undefined });
+    expect(() => validateV22DelegationChain([unsigned])).toThrow('unsigned');
+  });
+
+  it('rejects expired hop', () => {
+    const expired = makeHop(0, { expires_at: '2020-01-01T00:00:00Z' });
+    expect(() => validateV22DelegationChain([expired])).toThrow('expired');
+  });
+
+  it('rejects scope escalation across hops (§2.7)', () => {
+    const chain = [
+      makeHop(0, { scope: 'status' }),
+      makeHop(1, { scope: 'control' }),
+    ];
+    expect(() => validateV22DelegationChain(chain)).toThrow('escalates scope');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -58,6 +78,30 @@ describe('validateV22DelegationChain', () => {
 // ---------------------------------------------------------------------------
 
 describe('verifyV22MediaChunkHash', () => {
+  it('verifies hash in pure ESM without injected _hashImpl', () => {
+    _setHashImpl(undefined);
+    const data = 'esm-no-require-test';
+    const goodHash = 'sha256:' + crypto.createHash('sha256').update(data).digest('hex');
+    expect(() =>
+      verifyV22MediaChunkHash({
+        chunk_id: 'c-esm',
+        mime_type: 'text/plain',
+        size_bytes: data.length,
+        hash_sha256: goodHash,
+        data,
+      })
+    ).not.toThrow();
+    expect(() =>
+      verifyV22MediaChunkHash({
+        chunk_id: 'c-esm-bad',
+        mime_type: 'text/plain',
+        size_bytes: data.length,
+        hash_sha256: 'sha256:0000',
+        data,
+      })
+    ).toThrow('hash mismatch');
+    _setHashImpl((d: string) => "sha256:" + crypto.createHash("sha256").update(d).digest("hex"));
+  });
   it('passes when hash matches', () => {
     const data = 'hello world';
     const hash =

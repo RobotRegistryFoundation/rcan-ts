@@ -12,6 +12,7 @@
  */
 
 import { RobotURI } from "./address.js";
+import { generateUUID } from "./crypto.js";
 import { SPEC_VERSION } from "./version.js";
 
 // ── v1.5 Canonical MessageType table ─────────────────────────────────────────
@@ -135,6 +136,13 @@ export interface RCANMessageData {
   rcan?: string;
   /** v1.5: explicit protocol version field (defaults to SPEC_VERSION) */
   rcanVersion?: string;
+  /** Unique message identifier (UUID v4, auto-generated if omitted) */
+  msgId?: string;
+  msg_id?: string;
+  /** Sender identity (operator URI or name) */
+  sender?: string;
+  /** Authorization scope (e.g. "operator", "control", "fleet") */
+  scope?: string;
   cmd: string;
   target: string | RobotURI;
   params?: Record<string, unknown>;
@@ -191,6 +199,9 @@ export class RCANMessage {
   readonly rcan: string;
   /** v1.5: rcanVersion field — defaults to SPEC_VERSION */
   readonly rcanVersion: string;
+  readonly msgId: string;
+  readonly sender: string | undefined;
+  readonly scope: string | undefined;
   readonly cmd: string;
   readonly target: string;
   readonly params: Record<string, unknown>;
@@ -231,6 +242,9 @@ export class RCANMessage {
 
     this.rcan = data.rcan ?? SPEC_VERSION;
     this.rcanVersion = data.rcanVersion ?? SPEC_VERSION;
+    this.msgId = data.msgId ?? data.msg_id ?? generateUUID();
+    this.sender = data.sender;
+    this.scope = data.scope;
     this.cmd = data.cmd;
     this.target =
       data.target instanceof RobotURI ? data.target.toString() : String(data.target);
@@ -289,10 +303,13 @@ export class RCANMessage {
     const obj: Record<string, unknown> = {
       rcan: this.rcan,
       rcanVersion: this.rcanVersion,
+      msgId: this.msgId,
       cmd: this.cmd,
       target: this.target,
       timestamp: this.timestamp,
     };
+    if (this.sender !== undefined) obj.sender = this.sender;
+    if (this.scope !== undefined) obj.scope = this.scope;
     if (Object.keys(this.params).length > 0) obj.params = this.params;
     if (this.confidence !== undefined) obj.confidence = this.confidence;
     if (this.modelIdentity) obj.model_identity = this.modelIdentity;
@@ -338,7 +355,10 @@ export class RCANMessage {
 
     return new RCANMessage({
       rcan: obj.rcan as string,
-      rcanVersion: (obj.rcanVersion as string | undefined),
+      rcanVersion: (obj.rcanVersion as string | undefined) ?? (obj.rcan_version as string | undefined),
+      msgId: (obj.msgId as string | undefined) ?? (obj.msg_id as string | undefined),
+      sender: obj.sender as string | undefined,
+      scope: obj.scope as string | undefined,
       cmd: obj.cmd as string,
       target: obj.target as string,
       params: (obj.params as Record<string, unknown>) ?? {},

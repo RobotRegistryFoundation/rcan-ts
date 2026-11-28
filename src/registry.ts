@@ -7,7 +7,7 @@
 
 import { RCANRegistryError } from "./errors.js";
 
-const DEFAULT_BASE_URL = "https://rcan-spec.pages.dev";
+const DEFAULT_BASE_URL = "https://rcan.dev";
 
 // ── Interfaces ────────────────────────────────────────────────────────────────
 

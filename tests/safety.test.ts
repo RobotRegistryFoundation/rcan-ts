@@ -2,11 +2,14 @@ import {
   makeEstopMessage,
   makeStopMessage,
   makeResumeMessage,
+  makeTransparencyMessage,
   isSafetyMessage,
   validateSafetyMessage,
   SAFETY_MESSAGE_TYPE,
+  TRANSPARENCY_MESSAGE_TYPE,
   SafetyMessage,
 } from '../src/safety';
+import { MessageType } from '../src/message';
 
 describe('RCAN Safety Messages', () => {
   test('makeEstopMessage creates valid message', () => {
@@ -124,5 +127,12 @@ describe('RCAN Safety Messages', () => {
     const after = Date.now();
     expect(msg.timestamp_ms).toBeGreaterThanOrEqual(before);
     expect(msg.timestamp_ms).toBeLessThanOrEqual(after);
+  });
+
+  test('makeTransparencyMessage uses canonical MessageType.TRANSPARENCY (16)', () => {
+    expect(TRANSPARENCY_MESSAGE_TYPE).toBe(16);
+    expect(TRANSPARENCY_MESSAGE_TYPE).toBe(MessageType.TRANSPARENCY);
+    const msg = makeTransparencyMessage('rcan://bot/1', 'AI-assisted robot');
+    expect(msg.message_type).toBe(16);
   });
 });

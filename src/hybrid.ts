@@ -75,6 +75,20 @@ function ed25519SecretToPkcs8(raw: Uint8Array): Uint8Array {
   return out;
 }
 
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i]! ^ b[i]!;
+  }
+  return diff === 0;
+}
+
+export interface VerifyBodyOptions {
+  /** Optional trusted 32-byte Ed25519 public key. When provided, sig.ed25519_pub must match it. */
+  ed25519Pub?: Uint8Array;
+}
+
 export async function signBody(
   keypair: MlDsaKeyPair,
   body: Record<string, unknown>,
@@ -82,7 +96,12 @@ export async function signBody(
 ): Promise<Record<string, unknown>> {
   const pq_signing_pub = toB64(keypair.publicKey);
   const pq_kid = await kidFromPub(keypair.publicKey);
-  const bodyWithIds = { ...body, pq_signing_pub, pq_kid };
+  // Strip any pre-existing `sig` placeholder so signed bytes match verifyBody (parity with rcan-py)
+  const bodyClean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(body)) {
+    if (k !== "sig") bodyClean[k] = v;
+  }
+  const bodyWithIds = { ...bodyClean, pq_signing_pub, pq_kid };
   const message = canonicalJson(bodyWithIds);
 
   const mlDsaSig = ml_dsa65.sign(message, keypair.privateKey);
@@ -112,14 +131,33 @@ export async function signBody(
 export async function verifyBody(
   signed: Record<string, unknown>,
   pqSigningPub: Uint8Array,
+  opts?: VerifyBodyOptions,
 ): Promise<boolean> {
   try {
     const sig = signed["sig"] as Record<string, string> | undefined;
     if (!sig || typeof sig !== "object") return false;
     for (const k of ["ml_dsa", "ed25519", "ed25519_pub"] as const) {
-      if (typeof sig[k] !== "string") return false;
+      if (typeof sig[k] !== "string" || sig[k]!.length === 0) return false;
     }
-    if (typeof signed["pq_signing_pub"] !== "string") return false;
+    const embeddedPqPubB64 = signed["pq_signing_pub"];
+    if (typeof embeddedPqPubB64 !== "string" || embeddedPqPubB64.length === 0) return false;
+
+    // Bind embedded pq_signing_pub and pq_kid to caller's trusted pqSigningPub
+    const embeddedPqPub = fromB64(embeddedPqPubB64);
+    if (!bytesEqual(embeddedPqPub, pqSigningPub)) return false;
+    const expectedKid = await kidFromPub(pqSigningPub);
+    if (signed["pq_kid"] !== undefined && signed["pq_kid"] !== expectedKid) return false;
+
+    // Validate embedded Ed25519 public key and bind if caller provided a trusted key
+    const embeddedEdPub = fromB64(sig.ed25519_pub!);
+    if (embeddedEdPub.length !== 32) return false;
+    let verifiedEdPub = embeddedEdPub;
+    if (opts?.ed25519Pub !== undefined) {
+      if (opts.ed25519Pub.length !== 32 || !bytesEqual(embeddedEdPub, opts.ed25519Pub)) {
+        return false;
+      }
+      verifiedEdPub = opts.ed25519Pub;
+    }
 
     const rest: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(signed)) {
@@ -133,7 +171,7 @@ export async function verifyBody(
     const s = await subtle();
     const edKey = await s.importKey(
       "raw",
-      fromB64(sig.ed25519_pub!) as unknown as BufferSource,
+      verifiedEdPub as unknown as BufferSource,
       { name: "Ed25519" },
       false,
       ["verify"],

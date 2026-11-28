@@ -3,6 +3,7 @@
  */
 
 import {
+  STOP_VERBS,
   RegistryTier,
   FederationSyncType,
   TrustAnchorCache,
@@ -12,22 +13,49 @@ import {
   type FederationSyncPayload,
 } from '../src/federation.js';
 import { RCANMessage, MessageType } from '../src/message.js';
-import { Role, LevelOfAssurance } from '../src/identity.js';
+import { Role } from '../src/identity.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function makeIdentity(url: string): RegistryIdentity {
+async function generateEd25519Keypair(): Promise<{
+  privateKey: CryptoKey;
+  publicKeyPem: string;
+}> {
+  const subtle = (globalThis.crypto ?? (await import('node:crypto')).webcrypto).subtle;
+  const kp = (await subtle.generateKey({ name: 'Ed25519' }, true, [
+    'sign',
+    'verify',
+  ])) as CryptoKeyPair;
+  const spki = new Uint8Array(await subtle.exportKey('spki', kp.publicKey));
+  const b64 = Buffer.from(spki).toString('base64');
+  const publicKeyPem = `-----BEGIN PUBLIC KEY-----\n${b64}\n-----END PUBLIC KEY-----`;
+  return { privateKey: kp.privateKey, publicKeyPem };
+}
+
+async function signEd25519Jwt(
+  payload: Record<string, unknown>,
+  privateKey: CryptoKey,
+): Promise<string> {
+  const subtle = (globalThis.crypto ?? (await import('node:crypto')).webcrypto).subtle;
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const input = new TextEncoder().encode(`${header}.${body}`);
+  const sig = new Uint8Array(await subtle.sign('Ed25519', privateKey, input));
+  return `${header}.${body}.${Buffer.from(sig).toString('base64url')}`;
+}
+
+function makeIdentity(url: string, publicKeyPem = '-----BEGIN PUBLIC KEY-----\nfake\n-----END PUBLIC KEY-----'): RegistryIdentity {
   return {
     registryUrl:  url,
     tier:         RegistryTier.AUTHORITATIVE,
-    publicKeyPem: '-----BEGIN PUBLIC KEY-----\nfake\n-----END PUBLIC KEY-----',
+    publicKeyPem,
     domain:       'example.com',
     verifiedAt:   new Date().toISOString(),
   };
 }
 
 function makeJwt(payload: Record<string, unknown>): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
   const body   = Buffer.from(JSON.stringify(payload)).toString('base64url');
   return `${header}.${body}.fakesig`;
 }
@@ -84,13 +112,49 @@ describe('TrustAnchorCache', () => {
     ).rejects.toThrow('REGISTRY_UNKNOWN');
   });
 
-  test('verifyRegistryJwt returns identity for matching iss', async () => {
+  test('verifyRegistryJwt verifies valid Ed25519 signature and exp', async () => {
     const cache = new TrustAnchorCache();
-    const id = makeIdentity('https://reg.example.com');
+    const { privateKey, publicKeyPem } = await generateEd25519Keypair();
+    const id = makeIdentity('https://reg.example.com', publicKeyPem);
     cache.set(id);
-    const token = makeJwt({ iss: 'https://reg.example.com' });
+    const token = await signEd25519Jwt(
+      { iss: 'https://reg.example.com', exp: Math.floor(Date.now() / 1000) + 3600 },
+      privateKey,
+    );
     const result = await cache.verifyRegistryJwt(token, 'https://reg.example.com');
     expect(result).toEqual(id);
+  });
+
+  test('verifyRegistryJwt rejects forged signature (fail closed)', async () => {
+    const cache = new TrustAnchorCache();
+    const { publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity('https://reg.example.com', publicKeyPem));
+    const forged = makeJwt({
+      iss: 'https://reg.example.com',
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    await expect(
+      cache.verifyRegistryJwt(forged, 'https://reg.example.com'),
+    ).rejects.toThrow('REGISTRY_JWT_SIG_INVALID');
+  });
+
+  test('verifyRegistryJwt rejects missing or expired exp', async () => {
+    const cache = new TrustAnchorCache();
+    const { privateKey, publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity('https://reg.example.com', publicKeyPem));
+
+    const noExp = await signEd25519Jwt({ iss: 'https://reg.example.com' }, privateKey);
+    await expect(
+      cache.verifyRegistryJwt(noExp, 'https://reg.example.com'),
+    ).rejects.toThrow('REGISTRY_JWT_MISSING_EXP');
+
+    const expired = await signEd25519Jwt(
+      { iss: 'https://reg.example.com', exp: Math.floor(Date.now() / 1000) - 10 },
+      privateKey,
+    );
+    await expect(
+      cache.verifyRegistryJwt(expired, 'https://reg.example.com'),
+    ).rejects.toThrow('REGISTRY_JWT_EXPIRED');
   });
 
   test('verifyRegistryJwt throws when iss does not match url', async () => {
@@ -159,19 +223,26 @@ describe('validateCrossRegistryCommand', () => {
     });
   }
 
-  test('ESTOP (msg_type=6) always valid regardless of trust cache', async () => {
+  test('STOP_VERBS bypasses trust checks (P66 invariant)', async () => {
     const cache = new TrustAnchorCache();
-    const msg = makeMsg({ msg_type: 6, source_registry: REMOTE });
-    const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
-    expect(result.valid).toBe(true);
-    expect(result.reason).toContain('P66');
+    for (const cmd of STOP_VERBS) {
+      const msg = new RCANMessage({ cmd, target: 'rcan://bot1', params: { source_registry: REMOTE } });
+      const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
+      expect(result.valid).toBe(true);
+      expect(result.reason).toContain('P66');
+    }
   });
 
-  test('ESTOP by msg_type=SAFETY constant always valid', async () => {
+  test('SAFETY-typed RESUME does NOT bypass trust checks (regression)', async () => {
     const cache = new TrustAnchorCache();
-    const msg = makeMsg({ msg_type: MessageType.SAFETY, source_registry: REMOTE });
+    const msg = new RCANMessage({
+      cmd: 'RESUME',
+      target: 'rcan://bot1',
+      params: { msg_type: MessageType.SAFETY, source_registry: REMOTE },
+    });
     const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
-    expect(result.valid).toBe(true);
+    expect(result.valid).toBe(false);
+    expect(result.reason).toContain('REGISTRY_UNKNOWN');
   });
 
   test('ESTOP by cmd name always valid', async () => {
@@ -196,38 +267,88 @@ describe('validateCrossRegistryCommand', () => {
     expect(result.reason).toContain('REGISTRY_UNKNOWN');
   });
 
-  test('known registry with LoA=1 is blocked', async () => {
+  test('known registry with signed LoA=1 JWT is blocked', async () => {
     const cache = new TrustAnchorCache();
-    cache.set(makeIdentity(REMOTE));
-    const msg = makeMsg({ msg_type: 1, source_registry: REMOTE });
-    // No JWT = defaults to ANONYMOUS (LoA 1)
+    const { privateKey, publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const jwt = await signEd25519Jwt(
+      { iss: REMOTE, loa: 1, exp: Math.floor(Date.now() / 1000) + 3600 },
+      privateKey,
+    );
+    const msg = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt, consent_id: 'c-1' });
     const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
     expect(result.valid).toBe(false);
     expect(result.reason).toContain('LOA_INSUFFICIENT');
   });
 
-  test('known registry with LoA=2 JWT is accepted', async () => {
+  test('known registry with valid signed LoA=2 JWT and consent_id is accepted', async () => {
     const cache = new TrustAnchorCache();
-    cache.set(makeIdentity(REMOTE));
-    const jwt = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url') +
-      '.' +
-      Buffer.from(JSON.stringify({ loa: 2 })).toString('base64url') +
-      '.sig';
-    const msg = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt });
+    const { privateKey, publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const jwt = await signEd25519Jwt(
+      { iss: REMOTE, loa: 2, exp: Math.floor(Date.now() / 1000) + 3600 },
+      privateKey,
+    );
+    const msg = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt, consent_id: 'consent-123' });
     const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
     expect(result.valid).toBe(true);
   });
 
-  test('known registry with msg.loa=2 is accepted', async () => {
+  test('known registry with unsigned/forged LoA=2 JWT is rejected', async () => {
     const cache = new TrustAnchorCache();
-    cache.set(makeIdentity(REMOTE));
-    const baseMsg = makeMsg({ msg_type: 1, source_registry: REMOTE });
-    const msgWithLoa = RCANMessage.fromJSON({
-      ...baseMsg.toJSON(),
+    const { publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const forgedJwt = makeJwt({ iss: REMOTE, loa: 2, exp: Math.floor(Date.now() / 1000) + 3600 });
+    const msg = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: forgedJwt, consent_id: 'consent-123' });
+    const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
+    expect(result.valid).toBe(false);
+    expect(result.reason).toContain('REGISTRY_JWT_SIG_INVALID');
+  });
+
+  test('known registry with valid signed JWT requires consent_id', async () => {
+    const cache = new TrustAnchorCache();
+    const { privateKey, publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const jwt = await signEd25519Jwt(
+      { iss: REMOTE, loa: Role.OPERATOR, exp: Math.floor(Date.now() / 1000) + 3600 },
+      privateKey,
+    );
+
+    const missingConsent = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt });
+    const resMissing = await validateCrossRegistryCommand(missingConsent, LOCAL, cache);
+    expect(resMissing.valid).toBe(false);
+    expect(resMissing.reason).toContain('CONSENT_MISSING');
+
+    const withConsent = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt, consent_id: 'c-1' });
+    const resOk = await validateCrossRegistryCommand(withConsent, LOCAL, cache);
+    expect(resOk.valid).toBe(true);
+  });
+
+  test('foreign-registry command without registry_jwt fails closed even with self-asserted msg.loa', async () => {
+    const cache = new TrustAnchorCache();
+    const { publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const msg = RCANMessage.fromJSON({
+      ...makeMsg({ msg_type: 1, source_registry: REMOTE, consent_id: 'c-1' }).toJSON(),
       loa: Role.OPERATOR,
     } as Record<string, unknown>);
-    const result = await validateCrossRegistryCommand(msgWithLoa, LOCAL, cache);
-    expect(result.valid).toBe(true);
+    const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
+    expect(result.valid).toBe(false);
+    expect(result.reason).toContain('REGISTRY_JWT_MISSING');
+  });
+
+  test('foreign-registry command with non-hierarchical CONTRIBUTOR role (JWT level 2.5) is rejected', async () => {
+    const cache = new TrustAnchorCache();
+    const { privateKey, publicKeyPem } = await generateEd25519Keypair();
+    cache.set(makeIdentity(REMOTE, publicKeyPem));
+    const jwt = await signEd25519Jwt(
+      { iss: REMOTE, rcan_role: 2.5, exp: Math.floor(Date.now() / 1000) + 3600 },
+      privateKey,
+    );
+    const msg = makeMsg({ msg_type: 1, source_registry: REMOTE, registry_jwt: jwt, consent_id: 'c-1' });
+    const result = await validateCrossRegistryCommand(msg, LOCAL, cache);
+    expect(result.valid).toBe(false);
+    expect(result.reason).toContain('LOA_INSUFFICIENT');
   });
 
   test('message without source_registry treated as local', async () => {

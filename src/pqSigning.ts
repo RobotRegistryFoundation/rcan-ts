@@ -10,6 +10,7 @@
  */
 
 import type { RCANMessage, SignatureBlock } from "./message.js";
+import { canonicalJson } from "./encoding.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -41,7 +42,9 @@ function fromBase64url(b64: string): Uint8Array {
 
 async function sha256hex(data: Uint8Array): Promise<string> {
   if (typeof crypto !== "undefined" && crypto.subtle) {
-    const buf = await crypto.subtle.digest("SHA-256", data.buffer as ArrayBuffer);
+    // Copy slice so Uint8Array views with non-zero byteOffset hash only their own bytes
+    const slice = data.slice();
+    const buf = await crypto.subtle.digest("SHA-256", slice.buffer);
     return Array.from(new Uint8Array(buf))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("")
@@ -135,17 +138,34 @@ export class MLDSAKeyPair {
 // ---------------------------------------------------------------------------
 
 function canonicalMessageBytes(msg: RCANMessage): Uint8Array {
-  const payload = {
+  const payload: Record<string, unknown> = {
     rcan: msg.rcan,
-    msg_id: (msg as unknown as Record<string, unknown>)["msgId"] ?? "",
+    msg_id: msg.msgId,
     timestamp: msg.timestamp,
     cmd: msg.cmd,
     target: msg.target,
     params: msg.params,
   };
-  return new TextEncoder().encode(
-    JSON.stringify(Object.fromEntries(Object.entries(payload).sort()))
-  );
+  if (msg.sender !== undefined) payload.sender = msg.sender;
+  if (msg.scope !== undefined) payload.scope = msg.scope;
+  if (msg.confidence !== undefined) payload.confidence = msg.confidence;
+  if (msg.senderType !== undefined) payload.sender_type = msg.senderType;
+  if (msg.cloudProvider !== undefined) payload.cloud_provider = msg.cloudProvider;
+  if (msg.keyId !== undefined) payload.key_id = msg.keyId;
+  if (msg.qos !== undefined && msg.qos !== 0) payload.qos = msg.qos;
+  if (msg.delegationChain && msg.delegationChain.length > 0) {
+    payload.delegation_chain = msg.delegationChain;
+  }
+  if (msg.groupId !== undefined) payload.group_id = msg.groupId;
+  if (msg.readOnly) payload.read_only = true;
+  if (msg.presenceVerified) payload.presence_verified = true;
+  if (msg.proximityMeters !== undefined) payload.proximity_m = msg.proximityMeters;
+  if (msg.loa !== undefined) payload.loa = msg.loa;
+  if (msg.transportEncoding !== undefined) payload.transport_encoding = msg.transportEncoding;
+  if (msg.mediaChunks && msg.mediaChunks.length > 0) payload.media_chunks = msg.mediaChunks;
+  if (msg.firmwareHash !== undefined) payload.firmware_hash = msg.firmwareHash;
+  if (msg.attestationRef !== undefined) payload.attestation_ref = msg.attestationRef;
+  return canonicalJson(payload);
 }
 
 // ---------------------------------------------------------------------------

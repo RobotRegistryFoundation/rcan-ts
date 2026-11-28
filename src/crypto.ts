@@ -234,6 +234,25 @@ export function hmacSha256SyncRawKey(keyBytes: Uint8Array, data: string): string
   return pureHmacSha256Bytes(keyBytes, data);
 }
 
+/**
+ * Compute SHA-256 hex digest synchronously (Node.js crypto with pure-JS fallback
+ * for ESM/browser environments where require() is unavailable).
+ */
+export function sha256HexSync(data: string): string {
+  if (typeof process !== "undefined" && process.versions?.node) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { createHash } = require("crypto") as {
+        createHash: (alg: string) => { update: (d: string) => { digest: (enc: string) => string } };
+      };
+      return createHash("sha256").update(data).digest("hex");
+    } catch {
+      // fall through to pure-JS
+    }
+  }
+  return toHex(sha256(toBytes(data)));
+}
+
 // ── Pure-JS SHA-256 + HMAC (no deps) ─────────────────────────────────────────
 // Based on the public-domain SHA-256 implementation.
 

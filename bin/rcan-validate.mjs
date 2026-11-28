@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { NodeClient, validateConfig, VERSION, SPEC_VERSION } from '../dist/index.js';
+import { NodeClient, validateConfig, SDK_VERSION, SPEC_VERSION } from '../dist/index.mjs';
 import { readFileSync } from 'fs';
 import { parseArgs } from 'util';
 
@@ -13,7 +13,7 @@ const { values, positionals } = parseArgs({
 });
 
 if (values.version) {
-  console.log(`rcan-validate (ts) ${VERSION} (RCAN spec ${SPEC_VERSION})`);
+  console.log(`rcan-validate (ts) ${SDK_VERSION} (RCAN spec ${SPEC_VERSION})`);
   process.exit(0);
 }
 

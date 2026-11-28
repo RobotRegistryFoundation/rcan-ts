@@ -8,6 +8,35 @@
  */
 
 import { Role } from "./identity.js";
+import { canonicalJson } from "./encoding.js";
+
+function b64urlToBytes(s: string): Uint8Array {
+  const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function pemToDerBytes(pem: string): Uint8Array {
+  const b64 = pem
+    .replace(/-----BEGIN [A-Z0-9 ]+-----/g, '')
+    .replace(/-----END [A-Z0-9 ]+-----/g, '')
+    .replace(/\s+/g, '');
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function getSubtle(): Promise<SubtleCrypto> {
+  const cryptoModule = "node:crypto";
+  return (
+    globalThis.crypto ??
+    ((await import(cryptoModule)) as typeof import("node:crypto")).webcrypto
+  ).subtle;
+}
 
 // ---------------------------------------------------------------------------
 // RRF constants
@@ -93,8 +122,11 @@ function decodeJwtPayload(token: string): Record<string, unknown> {
  */
 export function parseM2mPeerToken(token: string): M2MPeerClaims {
   const payload = decodeJwtPayload(token);
-  const exp = Number(payload['exp'] ?? 0);
-  if (exp > 0 && Date.now() / 1000 > exp) {
+  const exp = Number(payload['exp']);
+  if (!Number.isFinite(exp) || exp <= 0) {
+    throw new M2MAuthError("M2M_PEER token missing valid numeric exp claim");
+  }
+  if (Date.now() / 1000 > exp) {
     throw new M2MAuthError(`M2M_PEER token expired (sub=${String(payload['sub'])})`);
   }
   const peerRrn = String(payload['peer_rrn'] ?? '');
@@ -118,7 +150,7 @@ export function parseM2mPeerToken(token: string): M2MPeerClaims {
  * Parse an M2M_TRUSTED JWT claims WITHOUT signature verification.
  *
  * Checks issuer, scope, and expiry. Does not contact RRF.
- * For full verification use `verifyM2mTrustedTokenClaims`.
+ * For full verification use `verifyM2mTrustedToken`.
  */
 export function parseM2mTrustedToken(token: string): M2MTrustedClaims {
   const payload = decodeJwtPayload(token);
@@ -138,8 +170,11 @@ export function parseM2mTrustedToken(token: string): M2MTrustedClaims {
     throw new M2MAuthError("M2M_TRUSTED token missing required 'fleet.trusted' scope");
   }
 
-  const exp = Number(payload['exp'] ?? 0);
-  if (exp > 0 && Date.now() / 1000 > exp) {
+  const exp = Number(payload['exp']);
+  if (!Number.isFinite(exp) || exp <= 0) {
+    throw new M2MAuthError("M2M_TRUSTED token missing valid numeric exp claim");
+  }
+  if (Date.now() / 1000 > exp) {
     throw new M2MAuthError(`M2M_TRUSTED token expired (sub=${String(payload['sub'])})`);
   }
 
@@ -209,6 +244,9 @@ export async function fetchRRFRevocations(
 
   try {
     const resp = await fetch(url, { signal: AbortSignal.timeout?.(5000) });
+    if (!resp.ok) {
+      throw new M2MAuthError(`RRF revocation fetch failed with HTTP ${resp.status}`);
+    }
     const data = await resp.json() as {
       revoked_orchestrators?: string[];
       revoked_jtis?: string[];
@@ -218,13 +256,59 @@ export async function fetchRRFRevocations(
       revokedJtis:          new Set(data.revoked_jtis ?? []),
       fetchedAt:            now,
     };
-  } catch {
-    // Return stale cache if available, else empty
+  } catch (err) {
+    // Return stale cache if available, otherwise fail closed without poisoning cache
     if (_revocationCache) return _revocationCache;
-    _revocationCache = { revokedOrchestrators: new Set(), revokedJtis: new Set(), fetchedAt: now };
+    if (err instanceof M2MAuthError) throw err;
+    throw new M2MAuthError(
+      `Failed to fetch RRF revocation list: ${err instanceof Error ? err.message : String(err)}`
+    );
   }
 
   return _revocationCache;
+}
+
+let _rrfPubkeyCache: { key: CryptoKey; fetchedAt: number } | null = null;
+
+async function resolveRrfPubkey(override?: Uint8Array | string): Promise<CryptoKey> {
+  const s = await getSubtle();
+  if (override !== undefined) {
+    if (typeof override === "string") {
+      return s.importKey(
+        "spki",
+        pemToDerBytes(override) as unknown as BufferSource,
+        { name: "Ed25519" },
+        false,
+        ["verify"],
+      );
+    }
+    return s.importKey(
+      "raw",
+      override as unknown as BufferSource,
+      { name: "Ed25519" },
+      false,
+      ["verify"],
+    );
+  }
+
+  const now = Date.now();
+  if (_rrfPubkeyCache && now - _rrfPubkeyCache.fetchedAt < RRF_PUBKEY_CACHE_TTL_MS) {
+    return _rrfPubkeyCache.key;
+  }
+  const resp = await fetch(RRF_ROOT_PUBKEY_URL, { signal: AbortSignal.timeout?.(5000) });
+  if (!resp.ok) {
+    throw new M2MAuthError(`Failed to fetch RRF root public key: HTTP ${resp.status}`);
+  }
+  const pem = await resp.text();
+  const key = await s.importKey(
+    "spki",
+    pemToDerBytes(pem) as unknown as BufferSource,
+    { name: "Ed25519" },
+    false,
+    ["verify"],
+  );
+  _rrfPubkeyCache = { key, fetchedAt: now };
+  return key;
 }
 
 /**
@@ -242,20 +326,54 @@ export async function isM2mTrustedRevoked(
 }
 
 /**
- * Full async M2M_TRUSTED verification: claims check + revocation list.
- *
- * Note: Signature verification requires the RRF public key and is typically
- * done server-side using the rcan-py SDK or castor.auth middleware.
+ * Full async M2M_TRUSTED verification: claims check, Ed25519 `rrf_sig`
+ * cryptographic verification against the RRF root public key, and revocation list.
  */
 export async function verifyM2mTrustedToken(
   token: string,
   targetRrn: string,
-  options?: { skipRevocationCheck?: boolean }
+  options?: {
+    skipRevocationCheck?: boolean;
+    /** Raw 32-byte Ed25519 public key or PEM SPKI string (for offline/unit tests). */
+    rrfPubkeyOverride?: Uint8Array | string;
+  }
 ): Promise<M2MTrustedClaims> {
   const claims = verifyM2mTrustedTokenClaims(token, targetRrn);
 
+  // Cryptographically verify rrf_sig over canonical JSON of payload without rrf_sig
+  const payload = decodeJwtPayload(token);
+  const { rrf_sig: _ignored, ...rest } = payload;
+  const canonical = canonicalJson(rest);
+  let sigBytes: Uint8Array;
+  try {
+    sigBytes = b64urlToBytes(claims.rrfSig);
+  } catch {
+    throw new M2MAuthError("M2M_TRUSTED token has invalid base64url rrf_sig");
+  }
+
+  let verified = false;
+  try {
+    const pubKey = await resolveRrfPubkey(options?.rrfPubkeyOverride);
+    const s = await getSubtle();
+    verified = await s.verify(
+      "Ed25519",
+      pubKey,
+      sigBytes as unknown as BufferSource,
+      canonical as unknown as BufferSource,
+    );
+  } catch (err) {
+    if (err instanceof M2MAuthError) throw err;
+    throw new M2MAuthError(
+      `M2M_TRUSTED RRF signature check failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  if (!verified) {
+    throw new M2MAuthError("M2M_TRUSTED token RRF signature verification failed");
+  }
+
   if (!options?.skipRevocationCheck) {
-    const revoked = await isM2mTrustedRevoked(claims);
+    const jti = typeof payload['jti'] === 'string' ? payload['jti'] : undefined;
+    const revoked = await isM2mTrustedRevoked(claims, jti);
     if (revoked) {
       throw new M2MAuthError(
         `M2M_TRUSTED orchestrator '${claims.sub}' is on the RRF revocation list`

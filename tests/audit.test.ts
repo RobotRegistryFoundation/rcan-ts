@@ -42,6 +42,30 @@ describe("CommitmentRecord", () => {
     expect(restored.hmac).toBe(record.hmac);
     expect(restored.verify(SECRET)).toBe(true);
   });
+  test("verify() detects tampered nested params (regression: JSON.stringify replacer bug)", () => {
+    const record = CommitmentRecord.create(
+      { ...BASE_DATA, params: { speed: 0.5, target: [1, 2], nested: { safe: true } } },
+      SECRET,
+    );
+    expect(record.verify(SECRET)).toBe(true);
+
+    // Mutate nested params in serialized JSON and re-load
+    const tampered = record.toJSON();
+    tampered.params = { speed: 999, target: [1, 2], nested: { safe: false } };
+    const restored = CommitmentRecord.fromJSON(tampered);
+    expect(restored.verify(SECRET)).toBe(false);
+  });
+
+  test("AuditChain.verifyAll() detects tampered nested params", () => {
+    const chain = new AuditChain(SECRET);
+    chain.append({ action: "move", params: { distance_m: 1.0, max_speed: 0.5 } });
+    const jsonl = chain.toJSONL();
+    const tampered = jsonl.replace('"max_speed":0.5', '"max_speed":50.0');
+    const bad = AuditChain.fromJSONL(tampered, SECRET);
+    const result = bad.verifyAll();
+    expect(result.valid).toBe(false);
+    expect(result.errors.length).toBeGreaterThan(0);
+  });
 });
 
 describe("AuditChain", () => {

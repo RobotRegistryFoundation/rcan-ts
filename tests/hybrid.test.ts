@@ -82,4 +82,45 @@ describe("signBody / verifyBody round-trip", () => {
       .join("");
     expect(signed["pq_kid"]).toBe(hex.slice(0, 8));
   });
+
+  test("signBody strips pre-existing sig placeholder (parity with rcan-py)", async () => {
+    const mldsa = ml_dsa65.keygen();
+    const ed = await genEd25519();
+    const signed = await signBody(
+      { privateKey: mldsa.secretKey, publicKey: mldsa.publicKey },
+      { hello: "world", sig: {} },
+      { ed25519Secret: ed.secret, ed25519Public: ed.public },
+    );
+    expect(await verifyBody(signed, mldsa.publicKey)).toBe(true);
+  });
+
+  test("verifyBody rejects mismatched embedded pq_signing_pub or pq_kid", async () => {
+    const mldsa = ml_dsa65.keygen();
+    const other = ml_dsa65.keygen();
+    const ed = await genEd25519();
+    const signed = await signBody(
+      { privateKey: mldsa.secretKey, publicKey: mldsa.publicKey },
+      { x: 1 },
+      { ed25519Secret: ed.secret, ed25519Public: ed.public },
+    );
+    // Swapping embedded pq_signing_pub must fail even if caller passes original key
+    const swapped = { ...signed, pq_signing_pub: Buffer.from(other.publicKey).toString("base64") };
+    expect(await verifyBody(swapped, mldsa.publicKey)).toBe(false);
+
+    const badKid = { ...signed, pq_kid: "00000000" };
+    expect(await verifyBody(badKid, mldsa.publicKey)).toBe(false);
+  });
+
+  test("verifyBody enforces pinned ed25519Pub when supplied", async () => {
+    const mldsa = ml_dsa65.keygen();
+    const ed1 = await genEd25519();
+    const ed2 = await genEd25519();
+    const signed = await signBody(
+      { privateKey: mldsa.secretKey, publicKey: mldsa.publicKey },
+      { x: 1 },
+      { ed25519Secret: ed1.secret, ed25519Public: ed1.public },
+    );
+    expect(await verifyBody(signed, mldsa.publicKey, { ed25519Pub: ed1.public })).toBe(true);
+    expect(await verifyBody(signed, mldsa.publicKey, { ed25519Pub: ed2.public })).toBe(false);
+  });
 });
