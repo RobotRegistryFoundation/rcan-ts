@@ -39,8 +39,10 @@ function generateId(): string {
 }
 
 /**
- * Create an ESTOP message — immediate actuator cut.
+ * Create an ESTOP message — request an immediate software boundary stop.
  *
+ * RCAN ESTOP is a software protocol stop command; it does not replace a
+ * dedicated hardwired safety circuit.
  * Protocol 66 safety invariant: ESTOP is NEVER blocked by new mechanisms.
  * v1.5: forces qos=EXACTLY_ONCE (2) per §5.3.
  */
@@ -115,8 +117,10 @@ export function validateSafetyMessage(msg: Partial<SafetyMessage>): string[] {
 
 // ── v1.5: Transparency message ────────────────────────────────────────────────
 
+export const TRANSPARENCY_MESSAGE_TYPE = 16;
+
 export interface TransparencyMessage {
-  message_type: 11; // TRANSPARENCY
+  message_type: 16; // TRANSPARENCY (matches MessageType.TRANSPARENCY)
   ruri: string;
   disclosure: string;
   timestamp_ms: number;
@@ -136,7 +140,7 @@ export function makeTransparencyMessage(
   delegationChain?: DelegationHop[]
 ): TransparencyMessage {
   return {
-    message_type: 11,
+    message_type: 16,
     ruri,
     disclosure,
     timestamp_ms: Date.now(),

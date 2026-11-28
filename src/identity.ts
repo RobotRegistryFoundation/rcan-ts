@@ -230,20 +230,101 @@ export interface ScopeValidationResult {
   reason: string;
 }
 
+const CONTRIBUTOR_ALLOWED_SCOPES = new Set([
+  'status',
+  'discover',
+  'chat',
+  'observer',
+  'contribute',
+]);
+
+const M2M_PEER_ALLOWED_SCOPES = new Set([
+  'status',
+  'discover',
+  'chat',
+  'observer',
+  'contribute',
+  'control',
+  'teleop',
+]);
+
+function policyRequiredRole(scopeKey: string, policy?: LoaPolicy): Role | undefined {
+  if (!policy) return undefined;
+  switch (scopeKey) {
+    case 'discover':
+      return policy.minRoleForDiscover;
+    case 'status':
+      return policy.minRoleForStatus;
+    case 'chat':
+      return policy.minRoleForChat;
+    case 'control':
+    case 'teleop':
+      return policy.minRoleForControl;
+    case 'safety':
+    case 'estop':
+      return policy.minRoleForSafety;
+    default:
+      return undefined;
+  }
+}
+
 /**
  * Check whether `role` meets the minimum requirement for `scope`.
+ *
+ * Non-hierarchical roles (`CONTRIBUTOR` and `M2M_PEER`) are checked against
+ * explicit scope allowlists so `CONTRIBUTOR` cannot escalate to `control`/`teleop`
+ * and `M2M_PEER` cannot escalate to `ADMIN` scopes.
  */
-export function validateRoleForScope(role: Role, scope: string): ScopeValidationResult {
-  const required = SCOPE_MIN_ROLE[scope.toLowerCase()];
-  if (required === undefined) {
-    // Unknown scope — apply OPERATOR as a safe default
-    if (role >= Role.OPERATOR) return { ok: true, reason: '' };
+export function validateRoleForScope(
+  role: Role,
+  scope: string,
+  policy?: LoaPolicy,
+): ScopeValidationResult {
+  const scopeKey = scope.toLowerCase();
+  const knownRequired = SCOPE_MIN_ROLE[scopeKey];
+  const isUnknownScope = knownRequired === undefined;
+  let required = knownRequired ?? Role.OPERATOR;
+
+  const policyOverride = policyRequiredRole(scopeKey, policy);
+  if (policyOverride !== undefined) {
+    required = policyOverride;
+  }
+
+  // Non-hierarchical: CONTRIBUTOR is restricted to read + contribute scopes only
+  if (role === Role.CONTRIBUTOR) {
+    if (
+      CONTRIBUTOR_ALLOWED_SCOPES.has(scopeKey) &&
+      (policy === undefined || required === Role.GUEST || required === Role.CONTRIBUTOR)
+    ) {
+      return { ok: true, reason: '' };
+    }
+    return {
+      ok: false,
+      reason: `Scope '${scope}' is not permitted for CONTRIBUTOR (requires ${Role[required]}, JWT level ${ROLE_JWT_LEVEL[required]})`,
+    };
+  }
+
+  // Non-hierarchical: M2M_PEER is restricted to operational/read scopes (never ADMIN/CREATOR/M2M_TRUSTED)
+  if (role === Role.M2M_PEER) {
+    if (
+      (M2M_PEER_ALLOWED_SCOPES.has(scopeKey) || (isUnknownScope && required <= Role.OPERATOR)) &&
+      required <= Role.OPERATOR
+    ) {
+      return { ok: true, reason: '' };
+    }
+    return {
+      ok: false,
+      reason: `Scope '${scope}' requires ${Role[required]} (JWT level ${ROLE_JWT_LEVEL[required]}), which is not permitted for M2M_PEER`,
+    };
+  }
+
+  if (role >= required) return { ok: true, reason: '' };
+  if (isUnknownScope && policyOverride === undefined) {
     return {
       ok: false,
       reason: `Unknown scope '${scope}': applying OPERATOR minimum. Caller has ${Role[role]}.`,
     };
   }
-  if (role >= required) return { ok: true, reason: '' };
   return {
     ok: false,
     reason: `Scope '${scope}' requires ${Role[required]} (JWT level ${ROLE_JWT_LEVEL[required]}), but caller has ${Role[role]} (JWT level ${ROLE_JWT_LEVEL[role]})`,
@@ -251,6 +332,10 @@ export function validateRoleForScope(role: Role, scope: string): ScopeValidation
 }
 
 /** @deprecated Use validateRoleForScope. */
-export function validateLoaForScope(role: Role, scope: string): ScopeValidationResult {
-  return validateRoleForScope(role, scope);
+export function validateLoaForScope(
+  role: Role,
+  scope: string,
+  policy?: LoaPolicy,
+): ScopeValidationResult {
+  return validateRoleForScope(role, scope, policy);
 }

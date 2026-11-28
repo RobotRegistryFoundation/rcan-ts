@@ -38,11 +38,10 @@ export default defineConfig([
     outDir: "dist",
     platform: "browser",
     target: "es2020",
-    // Node built-ins are excluded from browser bundle — verifyMediaChunkHash no-ops there
+    // Node built-ins are excluded from browser bundle; replace Node.js crypto with pure-JS fallback
     noExternal: [],
-    esbuildOptions(opts) { opts.external = [...(opts.external ?? []), "node:crypto", "module", "crypto"]; },
-    // Replace Node.js crypto with our pure-JS fallback in the browser bundle
     esbuildOptions(opts) {
+      opts.external = [...(opts.external ?? []), "node:crypto", "module", "crypto"];
       opts.define = {
         ...opts.define,
         "process.versions": "{}",

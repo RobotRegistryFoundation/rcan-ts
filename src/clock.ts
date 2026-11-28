@@ -52,17 +52,21 @@ export async function checkClockSync(
     // Use the Date header from the response as a rough time reference
     const dateHeader = resp.headers.get("Date") ?? resp.headers.get("date");
     if (!dateHeader) {
-      // No Date header — can't determine offset
+      // Fail closed when time cannot be verified
       return {
-        synchronized: true,
-        offsetSeconds: 0,
-        source: "assumed (no Date header)",
+        synchronized: false,
+        offsetSeconds: Infinity,
+        source: "unverified (no Date header)",
       };
     }
 
     const serverMs = new Date(dateHeader).getTime();
     if (isNaN(serverMs)) {
-      return { synchronized: true, offsetSeconds: 0, source: "assumed (unparseable Date header)" };
+      return {
+        synchronized: false,
+        offsetSeconds: Infinity,
+        source: "unverified (unparseable Date header)",
+      };
     }
 
     // Use midpoint of request as estimate of server time
@@ -72,8 +76,12 @@ export async function checkClockSync(
 
     return { synchronized, offsetSeconds, source: server };
   } catch {
-    // Network unavailable or timeout — assume synced (unit test / offline environment)
-    return { synchronized: true, offsetSeconds: 0, source: "assumed (network unavailable)" };
+    // Network unavailable or timeout — fail closed (clock sync unverified)
+    return {
+      synchronized: false,
+      offsetSeconds: Infinity,
+      source: "unverified (network unavailable)",
+    };
   }
 }
 

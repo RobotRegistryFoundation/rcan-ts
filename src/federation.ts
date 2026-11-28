@@ -10,6 +10,50 @@
 
 import { RCANMessage, MessageType } from './message.js';
 import { Role, LevelOfAssurance, extractLoaFromJwt } from './identity.js';
+import { SPEC_VERSION } from './version.js';
+
+/**
+ * Commands that stop a robot (P66 invariant). Only explicit stopping verbs
+ * bypass cross-registry trust checks — never message types such as SAFETY,
+ * so a SAFETY-typed RESUME cannot bypass trust, LoA, JWT, or consent checks.
+ */
+export const STOP_VERBS: ReadonlySet<string> = new Set([
+  'ESTOP',
+  'E_STOP',
+  'EMERGENCY_STOP',
+  'STOP',
+]);
+
+async function getSubtle(): Promise<SubtleCrypto> {
+  const cryptoModule = 'node:crypto';
+  return (
+    globalThis.crypto ??
+    ((await import(cryptoModule)) as typeof import('node:crypto')).webcrypto
+  ).subtle;
+}
+
+function pemToDerBytes(pem: string): Uint8Array {
+  const b64 = pem
+    .replace(/-----BEGIN [A-Z0-9 ]+-----/g, '')
+    .replace(/-----END [A-Z0-9 ]+-----/g, '')
+    .replace(/\s+/g, '');
+  if (!b64) {
+    throw new Error('REGISTRY_PUBKEY_INVALID: empty PEM');
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function b64urlToBytes(s: string): Uint8Array {
+  const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 
 // ── Enums & interfaces ────────────────────────────────────────────────────────
 
@@ -131,12 +175,14 @@ export class TrustAnchorCache {
   }
 
   /**
-   * Verify a JWT was issued by the registry at `url`.
+   * Verify a JWT was issued and cryptographically signed by the registry at `url`.
    *
-   * Validates the `iss` claim and checks the registry is in the trust cache.
-   * Full cryptographic signature verification requires the registry's public
-   * key material — callers should perform additional checks using `publicKeyPem`
-   * from the returned identity.
+   * Fails closed on:
+   *  - Unknown registry or missing public key in trust cache
+   *  - Malformed JWT (must be 3 base64url segments)
+   *  - Missing or expired `exp` claim
+   *  - `iss` mismatch
+   *  - Invalid Ed25519 signature over `<header>.<payload>`
    */
   async verifyRegistryJwt(
     token: string,
@@ -146,29 +192,70 @@ export class TrustAnchorCache {
     if (!identity) {
       throw new Error(`REGISTRY_UNKNOWN: ${url} is not in the trust cache`);
     }
+    if (!identity.publicKeyPem) {
+      throw new Error(`REGISTRY_PUBKEY_MISSING: ${url} has no public key configured`);
+    }
 
-    // Decode claims (structural check — no crypto signature here)
-    let iss: string | undefined;
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+      throw new Error('REGISTRY_JWT_MALFORMED: expected 3 JWT segments');
+    }
+
+    let claims: Record<string, unknown>;
     try {
-      const parts = token.split('.');
-      const payloadB64 = (parts[1] ?? '').replace(/-/g, '+').replace(/_/g, '/');
-      const padded = payloadB64 + '='.repeat((4 - (payloadB64.length % 4)) % 4);
-      let json: string;
-      if (typeof atob !== 'undefined') {
-        json = atob(padded);
-      } else {
-        json = Buffer.from(padded, 'base64').toString('utf-8');
-      }
-      const claims = JSON.parse(json) as Record<string, unknown>;
-      iss = typeof claims['iss'] === 'string' ? claims['iss'] : undefined;
+      const json = new TextDecoder().decode(b64urlToBytes(parts[1]));
+      claims = JSON.parse(json) as Record<string, unknown>;
     } catch {
       throw new Error('REGISTRY_JWT_MALFORMED: cannot decode token payload');
     }
 
+    const iss = typeof claims['iss'] === 'string' ? claims['iss'] : undefined;
     if (iss !== url) {
       throw new Error(
         `REGISTRY_JWT_ISS_MISMATCH: expected iss=${url}, got iss=${iss ?? '(none)'}`,
       );
+    }
+
+    const exp = claims['exp'];
+    if (typeof exp !== 'number' || !Number.isFinite(exp)) {
+      throw new Error('REGISTRY_JWT_MISSING_EXP: token missing numeric exp claim');
+    }
+    if (Date.now() / 1000 > exp) {
+      throw new Error('REGISTRY_JWT_EXPIRED: token is expired');
+    }
+
+    // Cryptographic Ed25519 signature verification (fail closed)
+    let sigBytes: Uint8Array;
+    try {
+      sigBytes = b64urlToBytes(parts[2]);
+    } catch {
+      throw new Error('REGISTRY_JWT_SIG_INVALID: invalid base64url signature');
+    }
+
+    const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    let verified = false;
+    try {
+      const s = await getSubtle();
+      const spki = pemToDerBytes(identity.publicKeyPem);
+      const key = await s.importKey(
+        'spki',
+        spki as unknown as BufferSource,
+        { name: 'Ed25519' },
+        false,
+        ['verify'],
+      );
+      verified = await s.verify(
+        'Ed25519',
+        key,
+        sigBytes as unknown as BufferSource,
+        signingInput as unknown as BufferSource,
+      );
+    } catch (err) {
+      throw new Error(`REGISTRY_JWT_SIG_INVALID: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    if (!verified) {
+      throw new Error('REGISTRY_JWT_SIG_INVALID: Ed25519 signature verification failed');
     }
 
     return identity;
@@ -198,8 +285,8 @@ export function makeFederationSync(
   payload:  FederationSyncPayload,
 ): RCANMessage {
   return new RCANMessage({
-    rcan:        '2.1.0',
-    rcanVersion: '2.1.0',
+    rcan:        SPEC_VERSION,
+    rcanVersion: SPEC_VERSION,
     cmd:         'federation_sync',
     target,
     params: {
@@ -219,25 +306,24 @@ export function makeFederationSync(
 /**
  * Validate a cross-registry command against the local trust anchor cache.
  *
- * Rules:
- *  - ESTOP (SAFETY type 6 or cmd=estop) always returns valid (P66 invariant).
- *  - All other cross-registry commands require LoA ≥ 2 (EMAIL_VERIFIED).
+ * Rules (parity with rcan-py v3.5+):
+ *  - Only explicit stop verbs (STOP_VERBS) bypass trust checks (P66 invariant).
+ *    MessageType.SAFETY alone is NOT exempt so a SAFETY-typed RESUME cannot
+ *    bypass trust, LoA, JWT, or consent checks.
  *  - If the message originates from `localRegistry` it is not cross-registry.
+ *  - Source registry must be in `trustCache`.
+ *  - If `registry_jwt` is present, its Ed25519 signature, `iss`, and `exp`
+ *    MUST verify against `trustCache` before trusting its LoA claim.
+ *  - Cross-registry commands require LoA ≥ 2 (OPERATOR) and a `consent_id`
+ *    (or `consent_ref`).
  */
 export async function validateCrossRegistryCommand(
   msg:           RCANMessage,
   localRegistry: string,
   trustCache:    TrustAnchorCache,
 ): Promise<{ valid: boolean; reason: string }> {
-  // P66: ESTOP is never blocked
-  const msgType = msg.params?.['msg_type'];
-  const isEstop =
-    msgType === MessageType.SAFETY ||
-    msgType === 6 ||
-    msg.cmd === 'estop' ||
-    msg.cmd === 'ESTOP';
-
-  if (isEstop) {
+  // P66: only explicit stop verbs bypass federation checks
+  if (STOP_VERBS.has(msg.cmd.toUpperCase())) {
     return { valid: true, reason: 'ESTOP always permitted (P66 invariant)' };
   }
 
@@ -259,10 +345,18 @@ export async function validateCrossRegistryCommand(
     };
   }
 
-  // Check LoA — prefer JWT in params, fall back to message loa field
+  // Verify registry JWT cryptographically if present before extracting LoA
   let loa: LevelOfAssurance = Role.GUEST;
   const registryJwt = msg.params?.['registry_jwt'] as string | undefined;
   if (registryJwt) {
+    try {
+      await trustCache.verifyRegistryJwt(registryJwt, sourceRegistry);
+    } catch (err) {
+      return {
+        valid:  false,
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
     loa = extractLoaFromJwt(registryJwt);
   } else if (typeof msg.loa === 'number') {
     loa = msg.loa as LevelOfAssurance;
@@ -272,6 +366,17 @@ export async function validateCrossRegistryCommand(
     return {
       valid:  false,
       reason: `LOA_INSUFFICIENT: cross-registry commands require LoA>=2 (OPERATOR), got role=${loa}`,
+    };
+  }
+
+  // Local consent record check (parity with rcan-py v3.5.0)
+  const consentId =
+    (msg.params?.['consent_id'] as string | undefined) ??
+    (msg.params?.['consent_ref'] as string | undefined);
+  if (!consentId) {
+    return {
+      valid:  false,
+      reason: 'CONSENT_MISSING: cross-registry command missing consent_id',
     };
   }
 

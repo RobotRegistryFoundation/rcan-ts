@@ -7,10 +7,10 @@
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
       "browser": "./dist/browser.mjs",
       "import": "./dist/index.mjs",
-      "require": "./dist/index.cjs",
-      "types": "./dist/index.d.ts"
+      "require": "./dist/index.cjs"
     }
   },
   "scripts": {
@@ -82,6 +82,7 @@
     "rcan-validate": "bin/rcan-validate.mjs"
   },
   "files": [
+    "bin",
     "dist",
     "README.md",
     "LICENSE"
@@ -97,6 +98,7 @@
     "handlebars": "^4.7.9"
   },
   "dependencies": {
+    "@noble/curves": "^2.0.0",
     "@noble/post-quantum": "^0.5.4"
   },
   "directories": {

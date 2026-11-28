@@ -2,31 +2,40 @@
  * Tests for RCAN Clock Synchronization (GAP-04)
  */
 
+import { jest } from "@jest/globals";
 import { checkClockSync, assertClockSynced, ClockDriftError } from "../src/clock";
 
 describe("ClockSyncStatus interface", () => {
   test("checkClockSync returns a ClockSyncStatus object", async () => {
-    const status = await checkClockSync();
+    const status = await checkClockSync("http://localhost:19999/invalid");
     expect(typeof status.synchronized).toBe("boolean");
     expect(typeof status.offsetSeconds).toBe("number");
     expect(typeof status.source).toBe("string");
   });
 
-  test("offsetSeconds is a finite number", async () => {
-    const status = await checkClockSync();
-    expect(isFinite(status.offsetSeconds)).toBe(true);
-  });
-
   test("source is a non-empty string", async () => {
-    const status = await checkClockSync();
+    const status = await checkClockSync("http://localhost:19999/invalid");
     expect(status.source.length).toBeGreaterThan(0);
   });
 });
 
 describe("assertClockSynced", () => {
-  test("does not throw when clock appears synced (assumed)", async () => {
-    // In test environment, network is unavailable → assumed synced with offset 0
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("throws ClockDriftError when clock sync cannot be verified (fail closed)", async () => {
+    const spy = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    await expect(assertClockSynced(5)).rejects.toThrow(ClockDriftError);
+    spy.mockRestore();
+  });
+
+  test("resolves when server Date header is within maxDriftSeconds", async () => {
+    const spy = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      headers: new Headers({ Date: new Date().toUTCString() }),
+    } as unknown as Response);
     await expect(assertClockSynced(5)).resolves.toBeUndefined();
+    spy.mockRestore();
   });
 
   test("ClockDriftError includes offsetSeconds property", () => {
@@ -49,11 +58,10 @@ describe("assertClockSynced", () => {
 });
 
 describe("checkClockSync resilience", () => {
-  test("returns assumed-synced on unreachable server", async () => {
-    // Pass an invalid/unreachable URL — should gracefully fall back
+  test("fails closed on unreachable server", async () => {
     const status = await checkClockSync("http://localhost:19999/invalid");
-    expect(status.synchronized).toBe(true);
-    expect(status.offsetSeconds).toBe(0);
-    expect(status.source).toContain("assumed");
+    expect(status.synchronized).toBe(false);
+    expect(status.offsetSeconds).toBe(Infinity);
+    expect(status.source).toContain("unverified");
   });
 });

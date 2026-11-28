@@ -7,6 +7,36 @@
 
 import { hmacSha256Sync, generateUUID } from "./crypto.js";
 
+function sortDeep(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortDeep);
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) {
+        out[key] = sortDeep(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function canonicalStringify(obj: Record<string, unknown>): string {
+  return JSON.stringify(sortDeep(obj));
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 export interface CommitmentRecordData {
   action: string;
   robotUri?: string;
@@ -44,16 +74,13 @@ function computeContentHash(
   timestamp: string,
   params: Record<string, unknown>
 ): string {
-  const payload = JSON.stringify(
-    { recordId, action, robotUri, timestamp, params },
-    Object.keys({ recordId, action, robotUri, timestamp, params }).sort()
-  );
+  const payload = canonicalStringify({ recordId, action, robotUri, timestamp, params });
   return hmacSha256Sync("rcan-content-hash", payload);
 }
 
 function computeHmac(secret: string, data: CommitmentRecordJSON): string {
   const { hmac: _ignored, ...rest } = data;
-  const payload = JSON.stringify(rest, Object.keys(rest).sort());
+  const payload = canonicalStringify(rest as Record<string, unknown>);
   return hmacSha256Sync(secret, payload);
 }
 
@@ -113,8 +140,18 @@ export class CommitmentRecord {
   }
 
   verify(secret: string): boolean {
+    const expectedHash = computeContentHash(
+      this.recordId,
+      this.action,
+      this.robotUri,
+      this.timestamp,
+      this.params
+    );
+    if (!constantTimeEqual(expectedHash, this.contentHash)) {
+      return false;
+    }
     const expected = computeHmac(secret, this.toJSON());
-    return expected === this.hmac;
+    return constantTimeEqual(expected, this.hmac);
   }
 
   toJSON(): CommitmentRecordJSON {

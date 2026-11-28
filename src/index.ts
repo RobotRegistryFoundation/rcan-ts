@@ -1,10 +1,12 @@
 /**
- * rcan-ts — Official TypeScript SDK for RCAN v1.6
- * Robot Communication and Accountability Network
+ * rcan-ts — Official TypeScript SDK for RCAN
+ * Robot Communication and Addressing Network
  *
  * @see https://rcan.dev
  * @see https://github.com/RobotRegistryFoundation/rcan-ts
  */
+
+import { SPEC_VERSION as _SPEC_VERSION, SDK_VERSION as _SDK_VERSION } from "./version.js";
 
 export { RobotURI, RobotURIError } from "./address.js";
 export type { RobotURIOptions } from "./address.js";
@@ -80,6 +82,7 @@ export {
   isSafetyMessage,
   validateSafetyMessage,
   SAFETY_MESSAGE_TYPE,
+  TRANSPARENCY_MESSAGE_TYPE,
 } from "./safety.js";
 export type { SafetyMessage, SafetyEvent, TransparencyMessage } from "./safety.js";
 
@@ -159,6 +162,7 @@ export type { LoaPolicy, IdentityRecord, ScopeValidationResult } from "./identit
 
 // ── v1.6: federation (GAP-16) ─────────────────────────────────────────────────
 export {
+  STOP_VERBS,
   RegistryTier,
   FederationSyncType,
   TrustAnchorCache,
@@ -191,12 +195,12 @@ export {
 } from "./multimodal.js";
 export type { MediaChunk, StreamChunk } from "./multimodal.js";
 
-export const VERSION = "0.6.0";
+export const VERSION = _SDK_VERSION;
 /** @deprecated Use SPEC_VERSION from ./version instead */
-export const RCAN_VERSION = "1.6";
+export const RCAN_VERSION = _SPEC_VERSION;
 
-export { makeContributeRequest, makeContributeResult, makeContributeCancel, validateContributeScope, isPreemptedBy, CONTRIBUTE_SCOPE_LEVEL } from "./contribute";
-export type { ContributeRequest, ContributeResult, ContributeCancel, WorkUnitStatus, ComputeResource } from "./contribute";
+export { makeContributeRequest, makeContributeResult, makeContributeCancel, validateContributeScope, isPreemptedBy, CONTRIBUTE_SCOPE_LEVEL } from "./contribute.js";
+export type { ContributeRequest, ContributeResult, ContributeCancel, WorkUnitStatus, ComputeResource } from "./contribute.js";
 
 // ── v1.10: competition protocol ────────────────────────────────────────────────
 export {
@@ -283,10 +287,10 @@ export {
 } from "./crypto.js";
 export type { MlDsaKeyPair, HybridSignature } from "./crypto.js";
 
-export * from './mcp';
+export * from './mcp.js';
 
 // ── v2.2: Delegation and media envelope types ────────────────────────────────
-export type { V22DelegationHop, V22MediaChunk } from './delegation.js';
+export type { V22DelegationHop, V22MediaChunk, ValidateDelegationOptions } from './delegation.js';
 export { validateV22DelegationChain, verifyV22MediaChunkHash } from './delegation.js';
 
 export { computeWatermarkToken, verifyTokenFormat, verifyViaApi } from "./watermark.js";
@@ -329,7 +333,7 @@ export { makeRegistryRegister } from './message.js';
 // ── v3.1 consolidation — canonical JSON + dict-level hybrid signing ──────────
 export { canonicalJson } from "./encoding.js";
 export { signBody, verifyBody } from "./hybrid.js";
-export type { SignBodyOptions } from "./hybrid.js";
+export type { SignBodyOptions, VerifyBodyOptions } from "./hybrid.js";
 
 // ── Appendix C: Physical Assurance Profile (informative) ─────────────────────
 // Verifies evidence, not robots. Hashing functions are async (Web Crypto).

@@ -74,7 +74,7 @@ export interface ManifestInfo {
   endpoint: string | null;
   /** Signing algorithm (network.signing_alg). */
   signingAlg: string | null;
-  /** Derived: https://rcan.dev/r/<rrn> when rrn is set. */
+  /** Derived: https://robotregistryfoundation.org/r/<rrn> when rrn is set. */
   publicResolver: string | null;
   /** metadata.robot_name. */
   robotName: string | null;
@@ -366,7 +366,7 @@ export function fromManifest(
       ? (voiceRaw as VoiceBlock)
       : null;
 
-  const publicResolver = rrn ? `https://rcan.dev/r/${rrn}` : null;
+  const publicResolver = rrn ? `https://robotregistryfoundation.org/r/${rrn}` : null;
 
   return {
     rrn,

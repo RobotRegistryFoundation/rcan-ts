@@ -101,6 +101,40 @@ describe("signMessage / verifyMessage", () => {
     const msg = makeMsg();
     await expect(verifyMessage(msg, [pub])).rejects.toThrow("unsigned");
   });
+
+  it("rejects tampering of scope, loa, sender, or msgId on signed message", async () => {
+    const msg = new RCANMessage({
+      cmd: "move",
+      target: TEST_TARGET,
+      params: { b: 2, a: 1 },
+      rcan: "3.2",
+      scope: "chat",
+      sender: "rcan://rcan.dev/acme/op/v1/alice",
+      loa: 2,
+    });
+    await signMessage(msg, kp);
+    await expect(verifyMessage(msg, [pub])).resolves.toBeUndefined();
+
+    // Tampering with scope must break verification
+    const tamperedScope = RCANMessage.fromJSON({ ...msg.toJSON(), scope: "control" });
+    await expect(verifyMessage(tamperedScope, [pub])).rejects.toThrow();
+
+    // Tampering with loa must break verification
+    const tamperedLoa = RCANMessage.fromJSON({ ...msg.toJSON(), loa: 6 });
+    await expect(verifyMessage(tamperedLoa, [pub])).rejects.toThrow();
+
+    // Tampering with msgId must break verification
+    const tamperedId = RCANMessage.fromJSON({ ...msg.toJSON(), msgId: "different-id" });
+    await expect(verifyMessage(tamperedId, [pub])).rejects.toThrow();
+  });
+
+  it("fromPublicKey computes identical keyId for subarray Uint8Array view", async () => {
+    const padded = new Uint8Array(kp.publicKey.length + 16);
+    padded.set(kp.publicKey, 8);
+    const view = padded.subarray(8, 8 + kp.publicKey.length);
+    const fromView = await MLDSAKeyPair.fromPublicKey(view);
+    expect(fromView.keyId).toBe(kp.keyId);
+  });
 });
 
 describe("RCANMessage round-trip", () => {

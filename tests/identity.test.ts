@@ -181,6 +181,31 @@ describe('validateRoleForScope', () => {
     expect(validateRoleForScope(Role.CONTRIBUTOR, 'contribute').ok).toBe(true);
   });
 
+  test('CONTRIBUTOR fails control, teleop, config, and unknown scopes (no RBAC escalation)', () => {
+    expect(validateRoleForScope(Role.CONTRIBUTOR, 'control').ok).toBe(false);
+    expect(validateRoleForScope(Role.CONTRIBUTOR, 'teleop').ok).toBe(false);
+    expect(validateRoleForScope(Role.CONTRIBUTOR, 'config').ok).toBe(false);
+    expect(validateRoleForScope(Role.CONTRIBUTOR, 'some_custom_scope').ok).toBe(false);
+  });
+
+  test('M2M_PEER passes control but fails ADMIN/CREATOR scopes (no RBAC escalation)', () => {
+    expect(validateRoleForScope(Role.M2M_PEER, 'control').ok).toBe(true);
+    expect(validateRoleForScope(Role.M2M_PEER, 'config').ok).toBe(false);
+    expect(validateRoleForScope(Role.M2M_PEER, 'training').ok).toBe(false);
+    expect(validateRoleForScope(Role.M2M_PEER, 'authority').ok).toBe(false);
+    expect(validateRoleForScope(Role.M2M_PEER, 'admin').ok).toBe(false);
+    expect(validateRoleForScope(Role.M2M_PEER, 'safety').ok).toBe(false);
+  });
+
+  test('LoaPolicy is enforced when passed to validateRoleForScope', () => {
+    const strictPolicy = {
+      ...PRODUCTION_LOA_POLICY,
+      minRoleForControl: Role.ADMIN,
+    };
+    expect(validateRoleForScope(Role.OPERATOR, 'control', strictPolicy).ok).toBe(false);
+    expect(validateRoleForScope(Role.ADMIN, 'control', strictPolicy).ok).toBe(true);
+  });
+
   test('OPERATOR fails config', () => {
     expect(validateRoleForScope(Role.OPERATOR, 'config').ok).toBe(false);
   });
