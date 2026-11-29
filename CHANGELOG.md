@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+## [3.7.0] - 2026-11-29
+
+RFC 8785 canonical JSON (rcan-spec#224) and message signing v1 (rcan-spec#255), plus
+reference-verifier parity for Appendix C. Also the first npm release since 3.4.2:
+3.5.0 and 3.6.0 were tagged but never reached npm, so their changes ship here too.
+
 ### Added
 
 - `signMessageV1` / `verifyMessageV1` (plus `messageSigningInput`, `pqKidFor`): RCAN
