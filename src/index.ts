@@ -331,6 +331,13 @@ export { makeRegistryRegister } from './message.js';
 export { canonicalJson } from "./encoding.js";
 export { signBody, verifyBody } from "./hybrid.js";
 export type { SignBodyOptions } from "./hybrid.js";
+export {
+  messageSigningInput,
+  pqKidFor,
+  signMessageV1,
+  verifyMessageV1,
+} from "./messageSigning.js";
+export type { SignMessageV1Options, VerifyMessageV1Options } from "./messageSigning.js";
 
 // ── Appendix C: Physical Assurance Profile (informative) ─────────────────────
 // Verifies evidence, not robots. Hashing functions are async (Web Crypto).
